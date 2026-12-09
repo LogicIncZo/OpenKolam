@@ -49,6 +49,12 @@ export type Cmd =
   | { t: 'addStrokes'; strokes: { stroke: SceneStroke; index: number }[] }
   /** Remove decoration strokes in one undoable step. */
   | { t: 'removeStrokes'; items: { stroke: SceneStroke; index: number }[] }
+  /**
+   * Move decoration strokes by replacing their world polylines. from/to carry
+   * whole point arrays (not a delta) so invert is exact even for fractional
+   * drags; the stroke's style and z-order are untouched.
+   */
+  | { t: 'moveStrokes'; moves: { id: string; from: [number, number][]; to: [number, number][] }[] }
   /** Move a kolam from z-index `from` to z-index `to` (raise/lower). */
   | { t: 'reorder'; id: string; from: number; to: number }
   /** Several commands as one undoable gesture (eraser sweep, paste, delete-selection). */
@@ -119,6 +125,14 @@ export function apply(scene: Scene, c: Cmd): Scene {
       const strokes = scene.strokes.filter((s) => !c.items.some((x) => x.stroke.id === s.id));
       return { ...scene, strokes };
     }
+    case 'moveStrokes':
+      return {
+        ...scene,
+        strokes: scene.strokes.map((s) => {
+          const m = c.moves.find((q) => q.id === s.id);
+          return m ? { ...s, points: m.to } : s;
+        }),
+      };
     case 'reorder': {
       const kolams = [...scene.kolams];
       const item = kolams[c.from];
@@ -179,6 +193,8 @@ export function invert(scene: Scene, c: Cmd): Cmd {
       // addStrokes applies in ascending index order, restoring exact positions
       return { t: 'addStrokes', strokes: [...c.items].sort((a, b) => a.index - b.index) };
     }
+    case 'moveStrokes':
+      return { ...c, moves: c.moves.map((m) => ({ ...m, from: m.to, to: m.from })) };
     case 'reorder':
       return { ...c, from: c.to, to: c.from };
     case 'group': {

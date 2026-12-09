@@ -27,6 +27,7 @@ test('do/undo inverse and redo laws across all command kinds', () => {
   let scene = newScene();
   let hist = newHistory();
   const k = mkKolam('k1');
+  const strokePts: [number, number][] = [[0, 0], [1.5, -2], [3, 0.25]];
   const ops: Cmd[] = [
     { t: 'add', kolam: k },
     { t: 'move', id: 'k1', from: { x: 0, y: 0 }, to: { x: 3, y: 4 } },
@@ -39,11 +40,13 @@ test('do/undo inverse and redo laws across all command kinds', () => {
       prev: ['open'],
       next: ['closed'],
     },
+    { t: 'addStrokes', strokes: [{ stroke: { id: 's1', points: strokePts, color: '#f2ead9', width: 0.3 }, index: 0 }] },
+    { t: 'moveStrokes', moves: [{ id: 's1', from: strokePts, to: [[2.25, 1], [3.75, -1], [5.25, 1.25]] }] },
   ];
   // visible projection (nextId is a monotonic counter and may legitimately
   // differ after add/remove cycles)
   const snap = (sc: typeof scene): string =>
-    canonicalJSON({ kolams: sc.kolams, camera: sc.camera });
+    canonicalJSON({ kolams: sc.kolams, strokes: sc.strokes, camera: sc.camera });
   const snapshots: string[] = [];
   for (const c of ops) {
     snapshots.push(snap(scene));

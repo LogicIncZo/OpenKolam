@@ -26,12 +26,15 @@ this repo is the app around it.
 
   | tool | key | what it does |
   |---|---|---|
-  | Select | `V` | click / shift-click / marquee multi-select; drag to move with alignment snapping guides; floating mini-toolbar (rotate, mirror, duplicate, raise/lower, delete); Ctrl+C/Ctrl+V |
+  | Select | `V` | click / shift-click / marquee multi-select of kolams **and ink**; drag to move them together with alignment snapping guides (ink moves as a whole stroke, undoable); floating mini-toolbar (rotate, mirror, duplicate, raise/lower, delete); Ctrl+C/Ctrl+V |
   | Pan | `H` | drag to pan (space holds it temporarily, middle-drag pans in any tool) |
   | Pulli | `G` | click to place one pulli (grows a draft's lattice, keeps it stationary), drag to sow a rect or diamond dot grid — hand-drawn kolams are just kolams with a `custom` grid |
   | Gate pen | `P` | sweep through channels between pulli to flip gates **live** — the sikku curve re-traces as you draw and the badge counts loops (flip / paint-open / paint-closed modes) |
   | Ink | `I` | freehand rice-flour decorations; pure scene ornament, never enters the kolam model |
   | Eraser | `E` | sweep to erase: drafts lose pulli one by one, generated kolams go whole, strokes vanish |
+
+  Ink strokes can be selected, moved, and deleted like kolams, while staying
+  pure scene decoration that never enters a KolamDoc.
 
   Every gesture is a data command with an exact inverse — you cannot break
   the traditional rules, because every gate configuration is a valid kolam
