@@ -67,6 +67,7 @@ test('law sweep across every command kind (setGrid, moveMany, addMany/removeMany
     { t: 'addStrokes', strokes: [{ stroke: s1, index: 0 }] },
     { t: 'addStrokes', strokes: [{ stroke: s2, index: 0 }] },
     { t: 'removeStrokes', items: [{ stroke: s1, index: 0 }] },
+    { t: 'moveStrokes', moves: [{ id: 's2', from: [[2, 2], [3, 3]], to: [[2.5, 4], [3.5, 5]] }] },
     { t: 'addMany', kolams: [k9] },
     { t: 'removeMany', items: [{ kolam: k9, index: 2 }] },
     { t: 'reorder', id: 'k1', from: 1, to: 0 },
@@ -485,6 +486,74 @@ test('select tool: marquee multi-select, group drag commits moveMany, delete wor
     cmds: [{ t: 'removeMany', items: ctx.scene().kolams.map((k, index) => ({ kolam: k, index })) }],
   });
   assert.equal(ctx.scene().kolams.length, 0);
+});
+
+test('select tool: dragging selected ink commits one moveStrokes command with exact undo', () => {
+  const ctx = makeCtx();
+  const s1: SceneStroke = { id: 's1', points: [[0, 0], [1, 0], [2, 0]], color: '#f2ead9', width: 0.3 };
+  ctx.run({ t: 'addStrokes', strokes: [{ stroke: s1, index: 0 }] });
+  const sel = toolSequence('select');
+  const pe = (wx: number, wy: number): PointerEvent => ev(wx * 24, wy * 24);
+  // click on the stroke, then drag it by (2,2)
+  sel.down(ctx, pe(1, 0), { x: 1, y: 0 });
+  assert.deepEqual([...ctx.selection()], ['s1']);
+  sel.move(ctx, pe(3, 2), { x: 3, y: 2 });
+  sel.up(ctx, pe(3, 2), { x: 3, y: 2 });
+  assert.deepEqual(ctx.scene().strokes[0]!.points, [[2, 2], [3, 2], [4, 2]]);
+  assert.equal(ctx.cmds.length, 2);
+  const c = ctx.cmds[1]!;
+  assert.equal(c.t, 'moveStrokes');
+  // the command is self-contained: replay + undo restores the exact polyline
+  let scene = newScene();
+  let hist = newHistory();
+  for (const op of ctx.cmds) {
+    const r = doCmd(scene, hist, op);
+    scene = r.scene;
+    hist = r.history;
+  }
+  const back = undo(scene, hist)!;
+  assert.deepEqual(back.scene.strokes[0]!.points, [[0, 0], [1, 0], [2, 0]]);
+});
+
+test('select tool: mixed ink + kolam drag is one grouped step; cancel leaves no changes', () => {
+  const ctx = makeCtx();
+  const s1: SceneStroke = { id: 's1', points: [[0, 0], [1, 0], [2, 0]], color: '#f2ead9', width: 0.3 };
+  ctx.run({ t: 'addStrokes', strokes: [{ stroke: s1, index: 0 }] });
+  const k = mkKolam('k1');
+  k.x = 10;
+  k.y = 10;
+  ctx.run({ t: 'add', kolam: k });
+  ctx.setSelection(['s1', 'k1']);
+  const sel = toolSequence('select');
+  const pe = (wx: number, wy: number): PointerEvent => ev(wx * 24, wy * 24);
+  // drag from the stroke: both selected objects travel together
+  sel.down(ctx, pe(1, 0), { x: 1, y: 0 });
+  sel.move(ctx, pe(2, 1), { x: 2, y: 1 });
+  sel.up(ctx, pe(2, 1), { x: 2, y: 1 });
+  const c = ctx.cmds[ctx.cmds.length - 1]!;
+  assert.equal(c.t, 'group');
+  assert.deepEqual(c.t === 'group' ? c.cmds.map((q) => q.t) : [], ['moveMany', 'moveStrokes']);
+  assert.deepEqual(ctx.scene().strokes[0]!.points, [[1, 1], [2, 1], [3, 1]]);
+  assert.equal(ctx.scene().kolams[0]!.x, 11);
+  assert.equal(ctx.scene().kolams[0]!.y, 11);
+  let scene = newScene();
+  let hist = newHistory();
+  for (const op of ctx.cmds) {
+    const r = doCmd(scene, hist, op);
+    scene = r.scene;
+    hist = r.history;
+  }
+  const back = undo(scene, hist)!;
+  assert.deepEqual(back.scene.strokes[0]!.points, [[0, 0], [1, 0], [2, 0]]);
+  assert.equal(back.scene.kolams[0]!.x, 10);
+  // interrupting a drag (tool switch) must roll back the live preview
+  const before = ctx.cmds.length;
+  sel.down(ctx, pe(2, 1), { x: 2, y: 1 });
+  sel.move(ctx, pe(5, 5), { x: 5, y: 5 });
+  TOOLS.select.cancel?.(ctx);
+  assert.deepEqual(ctx.scene().strokes[0]!.points, [[1, 1], [2, 1], [3, 1]]);
+  assert.equal(ctx.scene().kolams[0]!.x, 11);
+  assert.equal(ctx.cmds.length, before);
 });
 
 test('kolam bbox world covers rotated kolams; marquee selection hits rotated shapes', () => {

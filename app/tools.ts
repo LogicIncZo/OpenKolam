@@ -235,7 +235,16 @@ function segInclusive(
 // ---------- select ----------
 
 type SelGesture =
-  | { kind: 'move'; originX: number; originY: number; orig: Map<string, { x: number; y: number }>; moved: boolean }
+  | {
+      kind: 'move';
+      originX: number;
+      originY: number;
+      /** kolam centers at gesture start */
+      orig: Map<string, { x: number; y: number }>;
+      /** ink polylines at gesture start (original array references) */
+      strokeOrig: Map<string, [number, number][]>;
+      moved: boolean;
+    }
   | { kind: 'marquee'; startX: number; startY: number; base: string[] }
   | null;
 
@@ -267,15 +276,20 @@ export const selectTool: Tool = {
     }
     ctx.requestOverlay();
     if (ev.button !== 0) return;
-    const selectedKolamIds = [...ctx.selection()].filter((id) => scene.kolams.some((q) => q.id === id));
-    if (k && selectedKolamIds.includes(k.id)) {
+    const picked = k ?? s;
+    if (picked && ctx.selection().has(picked.id)) {
+      // drag any selected object: every selected kolam AND every selected ink
+      // stroke travels together, from snapshots so live previews never drift
       const orig = new Map<string, { x: number; y: number }>();
-      for (const id of selectedKolamIds) {
-        const q = scene.kolams.find((z) => z.id === id)!;
-        orig.set(id, { x: q.x, y: q.y });
+      const strokeOrig = new Map<string, [number, number][]>();
+      for (const id of ctx.selection()) {
+        const q = scene.kolams.find((z) => z.id === id);
+        if (q) orig.set(id, { x: q.x, y: q.y });
+        const st = scene.strokes.find((z) => z.id === id);
+        if (st) strokeOrig.set(id, st.points);
       }
-      selGesture = { kind: 'move', originX: w.x, originY: w.y, orig, moved: false };
-    } else if (!k && !s) {
+      selGesture = { kind: 'move', originX: w.x, originY: w.y, orig, strokeOrig, moved: false };
+    } else if (!picked) {
       selGesture = { kind: 'marquee', startX: w.x, startY: w.y, base: ev.shiftKey ? [...ctx.selection()] : [] };
     }
   },
@@ -290,25 +304,32 @@ export const selectTool: Tool = {
         dx = Math.round(dx * 2) / 2;
         dy = Math.round(dy * 2) / 2;
       }
-      const moving: Rect[] = [];
-      for (const [id, orig] of ges.orig) {
-        const k = scene.kolams.find((q) => q.id === id);
-        if (!k) continue;
-        k.x = orig.x + dx;
-        k.y = orig.y + dy;
-        moving.push(kolamBBoxWorld(k));
-        ges.moved = true;
-      }
+      const place = (ox: number, oy: number): Rect[] => {
+        const rects: Rect[] = [];
+        for (const [id, orig] of ges.orig) {
+          const k = scene.kolams.find((q) => q.id === id);
+          if (!k) continue;
+          k.x = orig.x + ox;
+          k.y = orig.y + oy;
+          rects.push(kolamBBoxWorld(k));
+        }
+        for (const [id, pts] of ges.strokeOrig) {
+          const s = scene.strokes.find((q) => q.id === id);
+          if (!s) continue;
+          s.points = pts.map(([px, py]) => [px + ox, py + oy]);
+          rects.push(strokeBBox(s));
+        }
+        return rects;
+      };
+      const moving = place(dx, dy);
+      const hasTargets = ges.orig.size + ges.strokeOrig.size > 0;
+      if (hasTargets && (dx !== 0 || dy !== 0)) ges.moved = true;
       // tldraw-style alignment guides vs the other kolams
       const others = scene.kolams.filter((q) => !ges.orig.has(q.id)).map(kolamBBoxWorld);
       const snap = snapGuides(unionRect(moving), others, 0.6);
       if (snap.dx !== 0 || snap.dy !== 0) {
-        for (const [id] of ges.orig) {
-          const k = scene.kolams.find((q) => q.id === id);
-          if (!k) continue;
-          k.x += snap.dx;
-          k.y += snap.dy;
-        }
+        place(dx + snap.dx, dy + snap.dy);
+        if (hasTargets) ges.moved = true; // the snap itself changed the scene
       }
       ctx.overlay().guides = snap.guides;
       ctx.requestWorld();
@@ -329,6 +350,12 @@ export const selectTool: Tool = {
           const k = scene.kolams.find((q) => q.id === id)!;
           return { id, from: { x: orig.x, y: orig.y }, to: { x: k.x, y: k.y } };
         });
+        const strokeMoves = [...ges.strokeOrig.entries()].map(([id, pts]) => {
+          const s = scene.strokes.find((q) => q.id === id)!;
+          return { id, from: pts, to: s.points };
+        });
+        // restore the previews; the command (not the mutated scene) is the
+        // single source of truth for the committed move
         for (const [id, orig] of ges.orig) {
           const k = scene.kolams.find((q) => q.id === id);
           if (k) {
@@ -336,7 +363,14 @@ export const selectTool: Tool = {
             k.y = orig.y;
           }
         }
-        ctx.run({ t: 'moveMany', moves });
+        for (const [id, pts] of ges.strokeOrig) {
+          const s = scene.strokes.find((q) => q.id === id);
+          if (s) s.points = pts;
+        }
+        const cmds: Cmd[] = [];
+        if (moves.length > 0) cmds.push({ t: 'moveMany', moves });
+        if (strokeMoves.length > 0) cmds.push({ t: 'moveStrokes', moves: strokeMoves });
+        ctx.run(cmds.length === 1 ? cmds[0]! : { t: 'group', cmds });
       }
       ctx.overlay().guides = [];
     } else {
@@ -365,6 +399,23 @@ export const selectTool: Tool = {
     }
   },
   cancel(ctx) {
+    // an interrupted drag must not leave uncommitted preview coordinates
+    const ges = selGesture;
+    if (ges?.kind === 'move') {
+      const scene = ctx.scene();
+      for (const [id, orig] of ges.orig) {
+        const k = scene.kolams.find((q) => q.id === id);
+        if (k) {
+          k.x = orig.x;
+          k.y = orig.y;
+        }
+      }
+      for (const [id, pts] of ges.strokeOrig) {
+        const s = scene.strokes.find((q) => q.id === id);
+        if (s) s.points = pts;
+      }
+      ctx.requestWorld();
+    }
     selGesture = null;
     ctx.overlay().guides = [];
     ctx.overlay().marquee = null;
